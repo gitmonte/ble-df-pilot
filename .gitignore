@@ -1,0 +1,41 @@
+# Build and tooling
+.gradle/
+**/build/
+**/.kotlin/
+*.iml
+.idea/
+.DS_Store
+__pycache__/
+*.pyc
+.venv/
+venv/
+node_modules/
+
+# Local config and secrets
+local.properties
+android/local.properties
+*.keystore
+*.jks
+android/keystore/
+.env
+.env.*
+
+# Session data, recordings, photos, models, logs
+/data/*
+!/data/.gitkeep
+**/*.wav
+**/*.WAV
+**/*.apk
+www-backups/
+backups/
+*.bak
+*.bak-*
+logs/
+training/exports/
+training/transcripts/
+training/sessions.json
+www/model.onnx
+www/model_meta.json
+
+# OS / editor
+Thumbs.db

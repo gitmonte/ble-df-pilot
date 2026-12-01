@@ -1,0 +1,3 @@
+# Copy this file to local.properties (gitignored) or export BLE_DF_SERVER_URL.
+# sdk.dir=/path/to/Android/sdk
+bledf.serverUrl=http://127.0.0.1:8080/ble-df-collector/

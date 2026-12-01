@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">BLE DF</string>
+    <string name="notification_channel">Collector</string>
+    <string name="notification_title">BLE DF collector</string>
+    <string name="notification_text">Logging sensors, Bluetooth, Wi-Fi, GPS, and microphone to your server</string>
+    <string name="status_waiting">Waiting for permissions…</string>
+    <string name="take_photo">Photo</string>
+    <string name="stop_and_upload">Stop &amp; Upload</string>
+    <string name="sessions">Sessions</string>
+    <string name="upload_all">Upload all</string>
+    <string name="refresh_sessions">Refresh</string>
+</resources>

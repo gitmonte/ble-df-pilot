@@ -1,0 +1,8 @@
+numpy>=1.26
+torch
+onnx
+onnxruntime
+scikit-learn
+# optional extra trainers:
+# lightgbm
+# aeon
