@@ -6,3 +6,4 @@ scikit-learn
 # optional extra trainers:
 # lightgbm
 # aeon
+# marimo   # optional, only for training/train_zerohero_cnn.py

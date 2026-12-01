@@ -365,12 +365,12 @@ def main() -> int:
         rssi_new[0],
         rssi_new[1],
         count_parameters(model),
-        f"site-1 + evening walks (5:37, 5:41, 6:26, 6:40); 30 Hz sensor grid, 1 s stride; CPU {EPOCHS} epochs; {NOW} CT",
+        f"train sites from the configured session list; 30 Hz sensor grid, 1 s stride; CPU {EPOCHS} epochs; {NOW} UTC",
         meta_tmp,
     )
 
     report = {
-        "when_ct": datetime.now(CT).strftime("%Y-%m-%d %I:%M:%S %p CT"),
+        "when_utc": datetime.now(CT).strftime("%Y-%m-%d %H:%M:%S UTC"),
         "epochs": EPOCHS,
         "grid_hz": float(GRID_HZ_FULL),
         "stride_sec": float(STRIDE_SEC_FULL),

@@ -3,8 +3,10 @@ package org.bledf.app.ble
 import java.util.ArrayDeque
 
 /**
- * Android allows at most 5 unfiltered startScan calls in 30 seconds
- * (SCAN_FAILED_SCANNING_TOO_FREQUENTLY, error 6). Stay at 4 with backoff.
+ * Android reports SCAN_FAILED_SCANNING_TOO_FREQUENTLY (error 6) when an app
+ * starts scans too often. The usual description is at most 5 unfiltered
+ * startScan calls in 30 seconds; this limiter stays at 4 with backoff.
+ * See ScanCallback.SCAN_FAILED_SCANNING_TOO_FREQUENTLY.
  */
 class ScanStartLimiter(
     private val maxStarts: Int = 4,

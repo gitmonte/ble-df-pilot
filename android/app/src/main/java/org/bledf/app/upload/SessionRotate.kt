@@ -1,8 +1,9 @@
 package org.bledf.app.upload
 
 /**
- * Serializes close -> upload-if-content -> start so a live session is never
- * abandoned by startSession() overwriting current without a snapshot.
+ * Serializes close -> upload-if-content -> start so startSession() does not
+ * overwrite the current session without a snapshot. A full field round-trip
+ * has not yet been verified.
  */
 class SessionRotate<T>(
     private val snapshotAndClose: (done: (T?) -> Unit) -> Unit,
