@@ -22,7 +22,9 @@
   let displayAngle = 0;
   let lastBand = null;
   let started = false;
-  let compassYaw = null;
+  let compassBearing = null;
+  let compassUpdatedAtMs = 0;
+  let compassRenderQueued = false;
 
   function nowMs() {
     return performance.now();
@@ -43,14 +45,21 @@
     return v;
   }
 
+  function wrapDegrees360(deg) {
+    if (!Number.isFinite(deg)) return 0;
+    return ((deg % 360) + 360) % 360;
+  }
+
+  function signedAngleDelta(fromDeg, toDeg) {
+    if (!Number.isFinite(fromDeg) || !Number.isFinite(toDeg)) return 0;
+    return wrapDegrees360(toDeg - fromDeg + 180) - 180;
+  }
+
   function unwrapHeadings(arr) {
     if (!arr.length) return arr;
     const out = [arr[0]];
     for (let i = 1; i < arr.length; i++) {
-      let d = arr[i] - arr[i - 1];
-      while (d > 180) d -= 360;
-      while (d < -180) d += 360;
-      out.push(out[i - 1] + d);
+      out.push(out[i - 1] + signedAngleDelta(arr[i - 1], arr[i]));
     }
     return out;
   }
@@ -69,13 +78,7 @@
   }
 
   function lerpAngle(from, to, w) {
-    let d = to - from;
-    while (d > 180) d -= 360;
-    while (d < -180) d += 360;
-    let a = from + w * d;
-    while (a > 180) a -= 360;
-    while (a < -180) a += 360;
-    return a;
+    return wrapDegrees360(from + w * signedAngleDelta(from, to) + 180) - 180;
   }
 
   function weightedAngle(probs, degs) {
@@ -113,24 +116,56 @@
     el.style.transform = "rotate(" + deg + "deg)";
   }
 
-  function noteCompass(q) {
+  const COMPASS_SMOOTHING_TIME_CONSTANT_MS = 60;
+
+  // Quaternion yaw is counter-clockwise from east; a compass bearing is clockwise from north.
+  function bearingFromQuaternion(q) {
     const yaw = quaternionYawDeg(q);
-    if (yaw == null || !isFinite(yaw)) return;
-    compassYaw = yaw;
+    if (yaw == null || !Number.isFinite(yaw)) return null;
+    return wrapDegrees360(-yaw);
+  }
+
+  function smoothingWeight(elapsedMs) {
+    if (!(elapsedMs > 0)) return 1;
+    return 1 - Math.exp(-elapsedMs / COMPASS_SMOOTHING_TIME_CONSTANT_MS);
+  }
+
+  function noteCompass(q) {
+    const bearing = bearingFromQuaternion(q);
+    if (bearing == null) return;
+    const now = nowMs();
+    if (compassBearing == null) {
+      compassBearing = bearing;
+    } else {
+      const weight = smoothingWeight(now - compassUpdatedAtMs);
+      compassBearing = wrapDegrees360(compassBearing + signedAngleDelta(compassBearing, bearing) * weight);
+    }
+    compassUpdatedAtMs = now;
+    scheduleCompassRender();
+  }
+
+  function scheduleCompassRender() {
+    if (compassRenderQueued) return;
+    compassRenderQueued = true;
+    if (typeof requestAnimationFrame === "function") requestAnimationFrame(renderCompass);
+    else renderCompass();
+  }
+
+  function renderCompass() {
+    compassRenderQueued = false;
     updateCompassRing();
   }
 
   function currentCompassHeading() {
-    if (compassYaw == null || !isFinite(compassYaw)) return null;
-    let d = ((compassYaw % 360) + 360) % 360;
-    return Math.round(d * 10) / 10;
+    if (compassBearing == null) return null;
+    return Math.round(compassBearing * 10) / 10;
   }
 
   function updateCompassRing() {
     const ring = document.getElementById("dfCompassRing");
     const note = document.getElementById("dfCompassNote");
     if (!ring) return;
-    if (compassYaw == null || !isFinite(compassYaw)) {
+    if (compassBearing == null) {
       ring.classList.add("is-missing");
       if (note) {
         note.hidden = false;
@@ -144,7 +179,7 @@
     // Do not use the SVG transform attribute plus a CSS origin in px:
     // 60px on a 228px clock is not the face center.
     ring.removeAttribute("transform");
-    ring.style.transform = "rotate(" + -compassYaw + "deg)";
+    ring.style.transform = "rotate(" + -currentCompassHeading() + "deg)";
     if (window.BleDfSweep && typeof window.BleDfSweep.onHeading === "function") {
       window.BleDfSweep.onHeading(currentCompassHeading());
     }
@@ -212,31 +247,41 @@
     return sum / rssiBuf.length;
   }
 
-  function rssiToFilledBars(dbm) {
+  function demoSignalDbm() {
+    try {
+      const q = new URLSearchParams(window.location.search).get("demoSignal");
+      if (q == null || q === "") return null;
+      const n = parseFloat(q);
+      return Number.isFinite(n) ? n : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function rssiToStrength01(dbm) {
     const span = RSSI_BAR_MAX_DBM - RSSI_BAR_MIN_DBM;
     const t = (dbm - RSSI_BAR_MIN_DBM) / span;
-    const clamped = Math.max(0, Math.min(1, t));
-    return Math.round(clamped * SIGNAL_BAR_COUNT);
+    return Math.max(0, Math.min(1, t));
+  }
+
+  function rssiToFilledBars(dbm) {
+    return Math.round(rssiToStrength01(dbm) * SIGNAL_BAR_COUNT);
   }
 
   function updateSignalMeter() {
     const meter = document.getElementById("dfSignalMeter");
-    if (!meter) return;
-    const bars = meter.querySelectorAll(".df-signal-bar");
-    const dbm = meanRssiDbm();
-    let filled = 0;
-    if (dbm != null) filled = rssiToFilledBars(dbm);
-    for (let i = 0; i < bars.length; i++) {
-      bars[i].classList.toggle("is-on", i < filled);
-    }
+    const fill = document.getElementById("dfSignalStripFill");
+    if (!meter || !fill) return;
+    const demo = demoSignalDbm();
+    const dbm = demo != null ? demo : meanRssiDbm();
     if (dbm == null) {
+      fill.style.width = "0%";
       meter.setAttribute("aria-label", "signal unknown");
-    } else {
-      meter.setAttribute(
-        "aria-label",
-        "signal " + filled + " of " + SIGNAL_BAR_COUNT + " bars"
-      );
+      return;
     }
+    const strength = rssiToStrength01(dbm);
+    fill.style.width = (strength * 100).toFixed(1) + "%";
+    meter.setAttribute("aria-label", "signal " + Math.round(strength * 100) + " percent");
   }
 
   function status(dir, note) {
@@ -279,11 +324,10 @@
   function noteRssi(id, name, rssi) {
     if (rssi == null || !isFinite(rssi) || rssi === 127) return;
     if (targetId && id !== targetId) return;
-    const preferred = (typeof window !== "undefined" && window.BleDfPreferredName) || "";
-    if (!targetId && preferred && name && String(name).indexOf(preferred) !== -1) {
+    if (!targetId && name && String(name).indexOf("COROS VERTIX") !== -1) {
       targetId = id;
     }
-    if (!targetId || id !== targetId) return;
+    if (targetId && id !== targetId) return;
     rssiBuf.push({ t: nowMs(), v: rssi, id: id });
     prune(rssiBuf, nowMs());
   }
@@ -441,14 +485,16 @@
     noteAccel: noteAccel,
     noteGyro: noteGyro,
     noteCompass: noteCompass,
-    noteQuaternion: function (q) {
+    noteModelHeadingFromQuaternion: function (q) {
       const yaw = quaternionYawDeg(q);
       if (yaw != null) noteHeading(yaw);
-      noteCompass(q);
     },
+    bearingFromQuaternion: bearingFromQuaternion,
     ready: function () {
       return !!(session && !loadError);
     },
+    rssiToStrength01: rssiToStrength01,
+    updateSignalMeter: updateSignalMeter,
   };
 
   if (document.readyState === "loading") {

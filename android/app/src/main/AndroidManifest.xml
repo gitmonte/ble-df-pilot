@@ -63,6 +63,7 @@
         <service
             android:name=".CollectorService"
             android:exported="false"
+            android:stopWithTask="true"
             android:foregroundServiceType="location|connectedDevice|microphone" />
 
         <provider

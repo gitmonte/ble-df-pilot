@@ -54,7 +54,7 @@ def validate_sessions() -> tuple[bool, list[str]]:
             )
             all_ok = False
         if len(s.scans) < 10:
-            issues.append(f"{s.session_id}: too few target advertiser scans ({len(s.scans)})")
+            issues.append(f"{s.session_id}: too few COROS scans ({len(s.scans)})")
             all_ok = False
     return all_ok, issues
 
@@ -308,7 +308,7 @@ def smoke_train_one_fold(epochs: int = 2) -> tuple[dict[str, Any], TinyZeroHeroC
         train = good[:1]
         test = good[1:2] if len(good) > 1 else []
     if not train or not test:
-        return {"passed": False, "error": "insufficient valid sessions (need at least two session folders with records.jsonl)"}, None
+        return {"passed": False, "error": "insufficient valid sessions (restore s-20261130-042653-56qpdax7 records.jsonl)"}, None
 
     rssi_stats, dist_thr = fold_feature_and_label_stats(train, watch_by)
     tr_samp = _build_samples_for_sessions(train, watch_by, rssi_stats, dist_thr)

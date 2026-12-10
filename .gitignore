@@ -37,5 +37,9 @@ training/sessions.json
 www/model.onnx
 www/model_meta.json
 
+# Local planning notes (may mention private paths)
+PLAN-sync-v0212.md
+PLAN-*.md
+
 # OS / editor
 Thumbs.db

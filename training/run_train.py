@@ -61,7 +61,7 @@ def main() -> int:
         return 0 if result.get("passed") else 1
 
     if not ok:
-        print("Full training blocked until all sessions validate.", file=sys.stderr)
+        print("Full training blocked until all sessions validate (see RESULTS.md).", file=sys.stderr)
         return 1
 
     results = run_full_evaluation(epochs=args.epochs)

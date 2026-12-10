@@ -11,10 +11,10 @@ import subprocess
 import sys
 from pathlib import Path
 
-PROJECT = Path(__file__).resolve().parents[1]
+PROJECT = Path.home() / "projects" / "ble-df-collector"
 DATA = PROJECT / "data"
 SWEEP_JS = PROJECT / "www" / "sweep.js"
-OUT = PROJECT / "training" / "exports" / "sweep_retro_check.json"
+OUT = PROJECT / "training" / "analysis-20261130" / "sweep_retro_check.json"
 
 sys.path.insert(0, str(PROJECT / "training"))
 try:
@@ -152,15 +152,15 @@ def scans_in(recs: list[dict], t0: int, t1: int, series) -> list[dict]:
             continue
         if not math.isfinite(rssi) or rssi == 127:
             continue
-        # Prefer the configured advertiser when named; otherwise keep all valid RSSI in the window
+        # Prefer COROS ads when named; otherwise keep all valid RSSI in the window
         # and we will optionally filter later.
         h = heading_at(series, int(ts))
         if h is None:
             continue
         out.append({"ts": int(ts), "rssi": rssi, "heading": h, "name": name})
-    # If any configured-advertiser readings exist, use only those.
-    matched = [x for x in out if x.get("name") and WATCH_NAME_SUBSTR and WATCH_NAME_SUBSTR in str(x["name"])]
-    return matched or out
+    # If any COROS readings exist, use only those.
+    coros = [x for x in out if x.get("name") and "COROS VERTIX" in str(x["name"])]
+    return coros or out
 
 
 def compute_peak(readings: list[dict]) -> dict:

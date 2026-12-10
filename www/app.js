@@ -1,7 +1,7 @@
 (function () {
   "use strict";
 
-  const UPLOAD_URL = "upload";
+  const UPLOAD_URL = "/ble-df-collector/upload";
   const MIC_RATE = 48000;
 
   const el = (id) => document.getElementById(id);
@@ -9,9 +9,11 @@
   const sessionLabel = el("sessionLabel");
   const actionStatus = el("actionStatus");
   const bleStatus = el("bleStatus");
+  const blePageAdsRate = el("blePageAdsRate");
   const bleStrongest = el("bleStrongest");
   const bleRssiSkipped = el("bleRssiSkipped");
   const blePreview = el("blePreview");
+  const bleGattStatus = el("bleGattStatus");
   const sensorStatus = el("sensorStatus");
   const sensorPreview = el("sensorPreview");
   const geoStatus = el("geoStatus");
@@ -21,6 +23,51 @@
   const micLevelReadout = el("micLevelReadout");
 
   const BLE_STRONGEST_WINDOW_MS = 4000;
+  let pageBleIngestCount = 0;
+  let pageBleTargetIngestCount = 0;
+  let pageBleIngestWindowStart = performance.now();
+  let lastNativeAdsPerSec = null;
+
+  function setBleStatus(text, kind) {
+    if (!bleStatus) return;
+    bleStatus.textContent = text;
+    bleStatus.className = "status-line" + (kind === "err" ? " err" : kind === "ok" ? " ok" : "");
+  }
+
+  function notePageBleIngest() {
+    pageBleIngestCount++;
+  }
+
+  function refreshPageBleAdsRate(now) {
+    if (!blePageAdsRate) return;
+    now = now || performance.now();
+    const elapsed = (now - pageBleIngestWindowStart) / 1000;
+    const pageRate = elapsed > 0 ? pageBleIngestCount / elapsed : 0;
+    const targetRate = elapsed > 0 ? pageBleTargetIngestCount / elapsed : 0;
+    let splitPart = "";
+    try {
+      if (window.AndroidBleDf && typeof window.AndroidBleDf.getBleAdsPerSec === "function") {
+        const n = parseFloat(window.AndroidBleDf.getBleAdsPerSec());
+        if (isFinite(n)) lastNativeAdsPerSec = n;
+      }
+      if (window.AndroidBleDf && typeof window.AndroidBleDf.getLeAdsSplitPerSec === "function") {
+        const raw = window.AndroidBleDf.getLeAdsSplitPerSec();
+        const parts = String(raw).split(",");
+        if (parts.length >= 2) {
+          const disc = parseFloat(parts[0]);
+          const noDisc = parseFloat(parts[1]);
+          if (isFinite(disc) && isFinite(noDisc)) {
+            splitPart = "LE ads/s: " + disc.toFixed(1) + " (disc) / " + noDisc.toFixed(1) + " (no disc) · ";
+          }
+        }
+      }
+    } catch (_) {}
+    const nativePart = lastNativeAdsPerSec != null ? "Native ads/s: " + lastNativeAdsPerSec.toFixed(1) + " · " : "";
+    blePageAdsRate.textContent = splitPart + nativePart + "Page ads/s: " + pageRate.toFixed(1) + " · Target ads/s: " + targetRate.toFixed(1);
+    pageBleIngestCount = 0;
+    pageBleTargetIngestCount = 0;
+    pageBleIngestWindowStart = now;
+  }
 
   let phase = "idle";
   let sessionId = null;
@@ -40,6 +87,10 @@
   let signalCheckTick = null;
   let rewatchTick = null;
   let bleRssiSkippedCount = 0;
+  let lastPassiveRssiLine = "Passive: —";
+  let lastGattRssiLine = "GATT: —";
+  let nativeRssiMode = "passive";
+  const bgBleThrottleMs = new Map();
   const REWATCH_INTERVAL_MS = 20000;
   const QUIET_REWATCH_MS = 8000;
   const MIN_REWATCH_GAP_MS = 8000;
@@ -163,6 +214,7 @@
     if (isTarget) return true;
     if (!name) return false;
     const n = String(name);
+    if (n.indexOf("COROS VERTIX") !== -1) return true;
     return watchedBleDevices.some((w) => w.watching && w.name && w.name === n);
   }
 
@@ -173,15 +225,133 @@
     return addr;
   }
 
+  function refreshBleDualPreview() {
+    if (!blePreview) return;
+  blePreview.textContent = lastPassiveRssiLine + "\n" + lastGattRssiLine;
+  }
+
+  function syncNativeRssiModeUi() {
+    const row = el("nativeRssiModeRow");
+    const probeRow = el("probeWritesRow");
+    if (!inNativeApp()) {
+      if (row) row.hidden = true;
+      if (probeRow) probeRow.hidden = true;
+      return;
+    }
+    if (row) row.hidden = false;
+    if (probeRow) probeRow.hidden = false;
+    const passive = el("rssiModePassive");
+    const gatt = el("rssiModeGatt");
+    if (passive) passive.checked = nativeRssiMode === "passive";
+    if (gatt) gatt.checked = nativeRssiMode === "gatt";
+  }
+
+  function bindNativeRssiModeControls() {
+    const passive = el("rssiModePassive");
+    const gatt = el("rssiModeGatt");
+    const probe = el("probeWrites");
+    if (passive) {
+      passive.addEventListener("change", () => {
+        if (!passive.checked) return;
+        nativeRssiMode = "passive";
+        notifyNative("setRssiMode", "passive");
+        if (bleGattStatus) bleGattStatus.textContent = "GATT RSSI: idle (passive mode)";
+      });
+    }
+    if (gatt) {
+      gatt.addEventListener("change", () => {
+        if (!gatt.checked) return;
+        nativeRssiMode = "gatt";
+        notifyNative("setRssiMode", "gatt");
+        if (bleGattStatus) bleGattStatus.textContent = "GATT RSSI: connecting…";
+      });
+    }
+    if (probe) {
+      probe.addEventListener("change", () => {
+        notifyNative("setProbeWrites", probe.checked ? "true" : "false");
+      });
+    }
+    syncNativeRssiModeUi();
+  }
+
+  function bindClassicDiscoveryControls() {
+    const row = el("classicDiscoveryRow");
+    const toggle = el("classicDiscoveryToggle");
+    if (!row || !toggle) return;
+    if (!inNativeApp()) return;
+    row.hidden = false;
+    try {
+      if (window.AndroidBleDf && typeof window.AndroidBleDf.getClassicDiscovery === "function") {
+        const cur = window.AndroidBleDf.getClassicDiscovery();
+        toggle.checked = cur !== "false" && cur !== "0";
+      }
+    } catch (_) {}
+    toggle.addEventListener("change", () => {
+      notifyNative("setClassicDiscovery", toggle.checked ? "true" : "false");
+    });
+  }
+
+  function ingestNativeClassicPayload(p, rec) {
+    const addr = p.address || p.id || "unknown";
+    const name = p.name != null && p.name !== "" ? p.name : null;
+    let rssi = null;
+    if (p.rssi != null && isValidBleRssi(p.rssi)) rssi = p.rssi;
+    else if (p.rssi != null && Number.isFinite(p.rssi)) rssi = p.rssi;
+    rememberNativeDevice(addr, name, rssi, {
+      hasClassic: true,
+      classLabel: p.device_class_label != null ? p.device_class_label : null,
+    });
+    const isTargetRow = !!p.is_target || (nativePickedAddr && addr === nativePickedAddr);
+    if (isTargetRow && nativePickedAddr && addr === nativePickedAddr && rssi != null) {
+      touchWatchedAd(addr, rssi);
+    }
+    scheduleNativeDevicePickerRender(false);
+  }
+
   function ingestNativeBle(rec) {
     const p = rec && rec.payload ? rec.payload : rec || {};
+    if (p.source === "classic" || p.bt_classic) {
+      ingestNativeClassicPayload(p, rec);
+      return;
+    }
+    if (p.text === "gatt_connect_failed") {
+      ingestNativeEvent(rec);
+      return;
+    }
+    const recordType = (rec && rec.record_type) || p.record_type || "";
     const rssi = p.rssi;
+    if (recordType === "gatt_rssi") {
+      if (isValidBleRssi(rssi)) {
+        const addr = p.address || "unknown";
+        const rssiTxt = String(rssi).padStart(4, " ");
+        lastGattRssiLine = "[GATT] " + addr + " · " + rssiTxt + " dBm";
+        if (bleGattStatus) {
+          bleGattStatus.textContent = "GATT RSSI: " + rssi + " dBm (" + addr + ")";
+          bleGattStatus.className = "status-line ok";
+        }
+        refreshBleDualPreview();
+        if (phase === "recording") {
+          pushRecord("gatt_rssi", Object.assign({ source: "native" }, p));
+        }
+        if (window.BleDfPredictor && nativeRssiMode === "gatt") {
+          window.BleDfPredictor.noteRssi(addr, p.name || null, rssi);
+        }
+      }
+      return;
+    }
     if (!isValidBleRssi(rssi)) {
       bleRssiSkippedCount++;
       refreshBleRssiSkippedUI();
       return;
     }
     const addr = p.address || p.id || "unknown";
+    const isTargetRow = !!p.is_target || (nativePickedAddr && addr === nativePickedAddr);
+    if (!isTargetRow) {
+      const now = performance.now();
+      const last = bgBleThrottleMs.get(addr) || 0;
+      if (now - last < 400) return;
+      bgBleThrottleMs.set(addr, now);
+    }
     const name = p.name != null ? p.name : null;
     const payload = {
       address: addr,
@@ -200,7 +370,9 @@
       ts_wall_ms: rec && rec.ts_wall_ms != null ? rec.ts_wall_ms : null,
       elapsed_realtime_ns: rec && rec.elapsed_realtime_ns != null ? rec.elapsed_realtime_ns : null,
     };
-    rememberNativeDevice(addr, name, rssi);
+    rememberNativeDevice(addr, name, rssi, { hasLe: true });
+    notePageBleIngest();
+    if (isTargetRow) pageBleTargetIngestCount++;
     if (nativePickedAddr && addr === nativePickedAddr) payload.is_target = true;
     if (phase === "recording") pushRecord("scan", payload);
     let predId = predIdForNative(addr, name, payload.is_target);
@@ -209,12 +381,14 @@
     }
     touchWatchedAd(predId, rssi);
     touchWatchedAd(addr, rssi);
-    if (window.BleDfPredictor) window.BleDfPredictor.noteRssi(predId, name, rssi);
-    if (window.BleDfSweep && typeof window.BleDfSweep.onRssi === "function") {
+    if (isTargetRow && window.BleDfPredictor) window.BleDfPredictor.noteRssi(predId, name, rssi);
+    if (isTargetRow && window.BleDfSweep && typeof window.BleDfSweep.onRssi === "function") {
       window.BleDfSweep.onRssi(predId, name, rssi);
     }
     const rssiTxt = String(rssi).padStart(4, " ");
-    const line = "[native] " + (name || "(no name)") + " · " + addr + " · " + rssiTxt + " dBm";
+    const line = "[passive] " + (name || "(no name)") + " · " + addr + " · " + rssiTxt + " dBm";
+    lastPassiveRssiLine = line;
+    refreshBleDualPreview();
     blePreview.textContent = trimPreview(blePreviewLines, line);
     bleRecentAds.push({ address: addr, name: name, rssi: rssi, t: performance.now() });
     ensureStrongestTicker();
@@ -253,18 +427,21 @@
       if (typ === "accelerometer") window.BleDfPredictor.noteAccel(xyz.x, xyz.y, xyz.z);
       if (typ === "gyroscope") window.BleDfPredictor.noteGyro(xyz.x, xyz.y, xyz.z);
     }
-    if (useNativeFallback && window.BleDfPredictor && quat) {
-      if (window.BleDfPredictor.noteCompass && typ !== "game_rotation_vector") {
-        window.BleDfPredictor.noteCompass(quat);
-      }
-      const gh = lastGeo && lastGeo.heading;
-      if ((gh == null || !isFinite(gh)) && window.BleDfPredictor.noteQuaternion) {
-        window.BleDfPredictor.noteQuaternion(quat);
-      }
-    }
+    if (typ === NATIVE_HEADING_SENSOR && quat) feedHeadingFromQuaternion(quat);
     refreshSensorPreview();
   }
 
+
+  const NATIVE_HEADING_SENSOR = "rotation_vector";
+
+  function feedHeadingFromQuaternion(quaternion) {
+    const predictor = window.BleDfPredictor;
+    if (!predictor) return;
+    predictor.noteCompass(quaternion);
+    const gpsHeading = lastGeo && lastGeo.heading;
+    const hasGpsHeading = gpsHeading != null && isFinite(gpsHeading);
+    if (!hasGpsHeading) predictor.noteModelHeadingFromQuaternion(quaternion);
+  }
 
   function inNativeApp() {
     try {
@@ -282,18 +459,24 @@
   let nativeListRenderPending = false;
   let nativeListTick = null;
 
-  function isPreferredDeviceName(name) {
-    const needle = (window.BleDfPreferredName || "").trim();
-    return !!(needle && name && String(name).indexOf(needle) !== -1);
+  function isCorosName(name) {
+    return !!(name && String(name).indexOf("COROS VERTIX") !== -1);
   }
 
-  function rememberNativeDevice(addr, name, rssi) {
+  function rememberNativeDevice(addr, name, rssi, flags) {
+    flags = flags || {};
     const isNew = !nativeDevices.has(addr);
     const prev = nativeDevices.get(addr) || {};
+    let mergedName = prev.name || null;
+    if (name != null && String(name).trim()) mergedName = name;
+    if (flags.hasClassic && name != null && String(name).trim()) mergedName = name;
     nativeDevices.set(addr, {
       address: addr,
-      name: name != null ? name : (prev.name || null),
-      rssi: rssi,
+      name: mergedName,
+      rssi: rssi != null ? rssi : prev.rssi,
+      hasLe: !!(flags.hasLe || prev.hasLe),
+      hasClassic: !!(flags.hasClassic || prev.hasClassic),
+      classLabel: flags.classLabel || prev.classLabel || null,
       lastSeen: performance.now(),
     });
     ensureNativeDeviceTicker();
@@ -347,7 +530,7 @@
   function isPinnedNativeDevice(d) {
     if (!d) return false;
     if (nativePickedAddr && d.address === nativePickedAddr) return true;
-    return isPreferredDeviceName(d.name);
+    return isCorosName(d.name);
   }
 
   function compareNativeDevices(a, b) {
@@ -360,14 +543,63 @@
   }
 
   function nativeDeviceRowText(d) {
-    const label = d.name || "(no name)";
+    const badges = [];
+    if (d.hasLe) badges.push("LE");
+    if (d.hasClassic) badges.push("Classic");
+    const badge = badges.length ? " [" + badges.join("+") + "]" : "";
+    const classBit = d.classLabel ? " " + d.classLabel : "";
+    const label = (d.name || "(no name)") + badge + classBit;
     const rssi = d.rssi != null ? String(d.rssi).padStart(4, " ") : "   ?";
     return label + "  \u00b7  " + d.address + "  \u00b7  " + rssi + " dBm";
+  }
+
+  function selectedDeviceType() {
+    const sel = el("nativeDeviceType");
+    return sel && sel.value ? sel.value : "other";
+  }
+
+  function deviceTypeLabel() {
+    const t = selectedDeviceType();
+    if (t === "headphones") return "Headphones";
+    if (t === "watch") return "Watch";
+    return "Other";
+  }
+
+  function notifyTargetDevice(addr, name, type) {
+    const json = JSON.stringify({ name: name || "", address: addr || "", type: type || "other" });
+    try {
+      if (window.AndroidBleDf && typeof window.AndroidBleDf.setTargetDevice === "function") {
+        window.AndroidBleDf.setTargetDevice(json);
+        return;
+      }
+    } catch (_) {}
+    notifyNative("setTarget", [name, addr].filter(Boolean).join("\n"));
+  }
+
+  function refreshTaggedDeviceUi() {
+    const node = el("nativeTaggedDevice");
+    if (!node) return;
+    if (!nativePickedAddr) {
+      node.textContent =
+        "Tagged target: (none — " + deviceTypeLabel() + " filter; tap a device to tag)";
+      return;
+    }
+    const dev = nativeDevices.get(nativePickedAddr);
+    const name = (dev && dev.name) || nativePickedAddr;
+    const tail = nativePickedAddr.slice(-8);
+    node.textContent = "Tagged target: " + name + " · " + selectedDeviceType() + " · …" + tail;
+  }
+
+  function onNativeDeviceTypeChanged() {
+    const t = selectedDeviceType();
+    notifyNative("setTargetDeviceType", t);
+    refreshTaggedDeviceUi();
   }
 
   function pickNativeDevice(addr) {
     const dev = nativeDevices.get(addr);
     if (!dev) return;
+    notifyNative("breadcrumb", "picker_device_selected");
     nativePickedAddr = addr;
     const name = dev.name || addr;
     let entry = watchedBleDevices.find((w) => w.id === addr);
@@ -403,13 +635,13 @@
       if (entry.watchStartMs == null) entry.watchStartMs = performance.now();
     }
     if (window.BleDfPredictor) window.BleDfPredictor.setTargetId(addr);
-    notifyNative("setTarget", [name, addr].filter(Boolean).join("\n"));
+    notifyTargetDevice(addr, name, selectedDeviceType());
+    refreshTaggedDeviceUi();
     refreshWatchedList();
     renderNativeDevicePicker();
     ensureStrongestTicker();
     ensureSignalCheckTicker();
-    bleStatus.textContent = "BLE: native target " + name + " · " + addr;
-    bleStatus.className = "status-line ok";
+    setBleStatus("BLE: native target " + name + " · " + addr, "ok");
   }
 
   function renderNativeDevicePicker() {
@@ -464,7 +696,7 @@
       }
       const text = nativeDeviceRowText(d);
       if (btn.textContent !== text) btn.textContent = text;
-      btn.classList.toggle("is-preferred", isPreferredDeviceName(d.name));
+      btn.classList.toggle("is-coros", isCorosName(d.name));
       btn.classList.toggle("is-picked", d.address === nativePickedAddr);
       if (btn !== cursor) list.insertBefore(btn, cursor);
       cursor = btn.nextSibling;
@@ -478,15 +710,28 @@
   }
 
   function applyNativeAppUi() {
+    const bottomBar = el("dfBottomBar");
+    if (bottomBar) bottomBar.hidden = inNativeApp();
     if (!inNativeApp()) return;
     const pre = document.querySelector(".preflight");
     if (pre) pre.hidden = true;
     const scanBtn = el("btnBleScan");
-    if (scanBtn) scanBtn.textContent = "Native scan on";
+    if (scanBtn) scanBtn.hidden = true;
+    const rewatchBtn = el("btnBleRewatch");
+    if (rewatchBtn) rewatchBtn.hidden = true;
+    const watchedList = el("bleWatchedList");
+    if (watchedList) watchedList.hidden = true;
+    const rewatchStatus = el("bleRewatchStatus");
+    if (rewatchStatus) rewatchStatus.hidden = true;
     ensureNativeDeviceTicker();
     renderNativeDevicePicker();
+    bindNativeRssiModeControls();
+    bindClassicDiscoveryControls();
+    const devType = el("nativeDeviceType");
+    if (devType) devType.addEventListener("change", onNativeDeviceTypeChanged);
+    refreshTaggedDeviceUi();
     const photoBtn = el("btnTakePhoto");
-    if (photoBtn) photoBtn.hidden = false;
+    if (photoBtn) photoBtn.hidden = true;
   }
 
   function valuesAsXyz(values) {
@@ -541,6 +786,30 @@
     }
     if (text === "photo_failed" || text === "photo_canceled") {
       setAction(p.message || "Photo canceled", true);
+    }
+    if (text === "gatt_connect_failed" || text === "gatt_connect_gave_up") {
+      const msg = p.reason_text || p.reason || (p.status != null ? "status " + p.status : "connect failed");
+      if (bleGattStatus) {
+        bleGattStatus.textContent = "GATT RSSI: " + msg;
+        bleGattStatus.className = "status-line err";
+      }
+      setStepWarn("GATT: " + msg);
+      return;
+    }
+    if (text === "native_recording_started") {
+      const sid = p.session_id;
+      if (!sid) return;
+      if (phase === "recording" && sessionId === sid) return;
+      beginPageRecording(sid, { skipNativeNotify: true, skipPreview: true }).catch(function () {});
+      return;
+    }
+    if (text === "native_recording_stopped") {
+      if (phase === "recording") {
+        phase = "stopped";
+        setState("stopped — session saved on device");
+        syncSaveButtons();
+      }
+      return;
     }
   }
 
@@ -821,6 +1090,13 @@
     showCalStep();
   }
 
+  // Once calibration is locked in, the gold sweep-result needle is no longer needed.
+  function hideSweepResultNeedle() {
+    if (window.BleDfSweep && typeof window.BleDfSweep.hideResultNeedle === "function") {
+      window.BleDfSweep.hideResultNeedle();
+    }
+  }
+
   function stopCalibration(reason) {
     if (calTimer) {
       clearInterval(calTimer);
@@ -840,6 +1116,7 @@
       pushRecord("event", { text: "calibration_stop", reason: reason || "done" });
     }
     if (reason === "done") {
+      hideSweepResultNeedle();
       setCalStatus("Calibration saved. Press Start spin when ready.", true);
     } else if (reason === "cancel") {
       setCalStatus("Calibration cancelled.", true);
@@ -921,6 +1198,7 @@
   function beginCalSpin() {
     if (!calState) return;
     calState.phase = "spin";
+    hideSweepResultNeedle();
     setCalAction("", false);
     setCalDistance("", false);
     setCalStatus("Calibration saved. Press Start spin when ready.", true);
@@ -1242,7 +1520,7 @@
   }
 
   function bleScanFailHint(e) {
-    return isBleScanUnavailableErr(e) ? " — use Pick device (watch) instead" : "";
+    return isBleScanUnavailableErr(e) ? " — use Pick device instead" : "";
   }
 
   function manufacturerDataKeys(event) {
@@ -1961,13 +2239,7 @@
         };
         lastSensor.absolute_orientation = values;
         if (phase === "recording") pushRecord("sensor", { type: "absolute_orientation", values: values });
-        if (window.BleDfPredictor) {
-          if (values && values.quaternion && window.BleDfPredictor.noteCompass) {
-            window.BleDfPredictor.noteCompass(values.quaternion);
-          }
-          const gh = lastGeo && lastGeo.heading;
-          if (gh == null || !isFinite(gh)) window.BleDfPredictor.noteQuaternion(values.quaternion);
-        }
+        if (!inNativeApp()) feedHeadingFromQuaternion(values.quaternion);
         refreshSensorPreview();
       });
       abs.addEventListener("error", (e) => {
@@ -2220,7 +2492,7 @@
     if (miss.length && !inNativeApp()) setAction("Missing APIs: " + miss.join("; "), true);
     else if (inNativeApp()) setAction("");
     if (inNativeApp()) {
-      bleStatus.textContent = "BLE: native scan running — pick the watch from the list";
+      bleStatus.textContent = "BLE: native scan running — pick your target device from the list";
       bleStatus.className = "status-line ok";
       renderNativeDevicePicker();
     } else if (!navigator.bluetooth || !navigator.bluetooth.requestLEScan) {
@@ -2228,7 +2500,7 @@
       bleStatus.className = "status-line err";
     } else if (!bleScan && !hasActiveBleWatch()) {
       bleStatus.textContent =
-        "BLE: tap Start BLE scan or Pick device (watch) (user gesture required)";
+        "BLE: tap Start BLE scan or Pick device (user gesture required)";
       bleStatus.className = "status-line";
     }
     refreshWatchedList();
@@ -2244,11 +2516,15 @@
     }
   }
 
-  async function onStart() {
-    if (phase === "recording") return;
-    await startPreview();
+  async function beginPageRecording(sid, opts) {
+    opts = opts || {};
+    if (phase === "recording") {
+      if (sid && sessionId !== sid) sessionId = sid;
+      return;
+    }
+    if (!opts.skipPreview) await startPreview();
     nativeStopSent = false;
-    sessionId = newSessionId();
+    sessionId = sid;
     perfOrigin = performance.now();
     phoneClockStartMs = Date.now();
     gpsStartMs = lastGeo ? lastGeo.gpsTimeMs : null;
@@ -2256,19 +2532,29 @@
     pcmChunks = [];
     phase = "recording";
     sessionLabel.textContent = "Session: " + sessionId;
+    if (window.BleDfSweep && typeof window.BleDfSweep.clearSessionCalibrations === "function") {
+      window.BleDfSweep.clearSessionCalibrations();
+    }
     setState("recording");
     setAction("");
-    el("btnStart").disabled = true;
-    el("btnStop").disabled = false;
-    el("btnUpload").disabled = false;
-    el("btnClear").disabled = true;
+    if (el("btnStart")) el("btnStart").disabled = true;
+    if (el("btnStop")) el("btnStop").disabled = false;
+    if (el("btnUpload")) el("btnUpload").disabled = false;
+    if (el("btnClear")) el("btnClear").disabled = true;
     await ensureWakeLock(el("wakeLock").checked);
     await maybeCamera();
-    notifyNative("sessionStarted", sessionId);
+    if (inNativeApp() && !opts.skipNativeNotify) notifyNative("startRecording", sessionId);
+    else if (!inNativeApp()) notifyNative("sessionStarted", sessionId);
     notifyNativeTarget();
+    syncSaveButtons();
   }
 
-  async function onStop() {
+  async function onStart(opts) {
+    if (phase === "recording") return;
+    await beginPageRecording(newSessionId(), opts);
+  }
+
+  async function stopSessionCore(fromNativeBar) {
     try { if (calState) stopCalibration("session_stop"); } catch (_) {}
     try {
       if (window.BleDfSweep) {
@@ -2286,7 +2572,15 @@
         cameraStream = null;
       }
     }
-    try { requestNativeStopAndUpload(); } catch (_) {}
+    if (fromNativeBar) {
+      nativeStopSent = true;
+    } else {
+      try { requestNativeStopAndUpload(); } catch (_) {}
+    }
+  }
+
+  async function onStop() {
+    await stopSessionCore(false);
     syncSaveButtons();
   }
 
@@ -2377,6 +2671,7 @@
   el("btnBlePickWatch").addEventListener("click", () => {
     unlockAlertAudio();
     if (inNativeApp()) {
+      notifyNative("breadcrumb", "picker_open");
       renderNativeDevicePicker();
       const wrap = el("nativeDevicePicker");
       if (wrap) {
@@ -2385,7 +2680,7 @@
       }
       bleStatus.textContent = nativePickedAddr
         ? "BLE: native target already set — tap another device to change"
-        : "BLE: tap a nearby device in the list to target it";
+        : "BLE: tap your target device in the list";
       bleStatus.className = "status-line ok";
       return;
     }
@@ -2464,6 +2759,19 @@
   el("btnUpload").addEventListener("click", () => { try { onUpload(); } catch (e) { setAction("Upload failed: " + e.message, true); syncSaveButtons(); } });
   window.BleDfForceStopAndUpload = function () { return onUpload(); };
   window.BleDfSyncSaveButtons = syncSaveButtons;
+  window.BleDfPage = {
+    startFromNativeBar: function (nativeSessionId) {
+      if (phase === "recording") return Promise.resolve();
+      if (!nativeSessionId) return Promise.resolve();
+      return beginPageRecording(String(nativeSessionId), { skipNativeNotify: true });
+    },
+    stopFromNativeBar: function () {
+      return stopSessionCore(true).then(function () {
+        syncSaveButtons();
+      });
+    },
+  };
+  setInterval(refreshPageBleAdsRate, 1000);
   syncSaveButtons();
   el("btnClear").addEventListener("click", () => onClear());
   el("addAnnotation").addEventListener("click", onAnnotation);

@@ -1,4 +1,4 @@
-"""Load sessions and filter target advertiser scan rows."""
+"""Load sessions and filter COROS scan rows."""
 
 from __future__ import annotations
 
@@ -24,16 +24,10 @@ class SessionData:
     dropped_rssi: int = 0
 
 
-def _is_target_scan(payload: dict[str, Any]) -> bool:
+def _is_coros_scan(payload: dict[str, Any]) -> bool:
     name = payload.get("name") or ""
     pid = payload.get("id") or payload.get("address") or ""
-    if WATCH_NAME_SUBSTR and WATCH_NAME_SUBSTR in name:
-        return True
-    if WATCH_ID and pid == WATCH_ID:
-        return True
-    if not WATCH_NAME_SUBSTR and not WATCH_ID:
-        return True
-    return False
+    return WATCH_NAME_SUBSTR in name or pid == WATCH_ID
 
 
 def _rssi_bad(rssi: Any) -> bool:
@@ -74,7 +68,7 @@ def load_session(entry: dict[str, Any]) -> SessionData:
         typ = rec["type"]
         payload = rec.get("payload") or {}
         if typ == "scan":
-            if not _is_target_scan(payload):
+            if not _is_coros_scan(payload):
                 continue
             rssi = payload.get("rssi")
             if _rssi_bad(rssi):

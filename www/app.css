@@ -280,21 +280,24 @@ textarea { min-height: 72px; resize: vertical; }
   display: flex;
   align-items: center;
   justify-content: center;
-  flex-wrap: wrap;
-  gap: 10px;
-  min-height: 292px;
+  flex-wrap: nowrap;
+  gap: 0;
+  min-height: 0;
+  width: 100%;
 }
 .df-clock-wrap {
-  width: 228px;
-  height: 292px;
-  flex-shrink: 0;
+  width: min(372px, 94vw);
+  max-width: 100%;
+  flex-shrink: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
+  margin: 0 auto;
 }
 .df-clock {
-  width: 228px;
-  height: 228px;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 1 / 1;
   display: block;
   overflow: hidden;
 }
@@ -321,28 +324,22 @@ textarea { min-height: 72px; resize: vertical; }
   transition: transform 0.45s ease-out;
 }
 .df-signal-meter {
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-  gap: 3px;
-  width: 30px;
-  height: 48px;
+  width: 90%;
+  max-width: 340px;
+  height: 8px;
+  margin: 10px auto 4px;
+  border-radius: 4px;
+  background: #2a3038;
+  overflow: hidden;
   flex-shrink: 0;
 }
-.df-signal-bar {
+.df-signal-strip-fill {
   display: block;
-  width: 4px;
-  border-radius: 1px;
-  background: #2a3038;
-}
-.df-signal-bar:nth-child(1) { height: 8px; }
-.df-signal-bar:nth-child(2) { height: 12px; }
-.df-signal-bar:nth-child(3) { height: 16px; }
-.df-signal-bar:nth-child(4) { height: 22px; }
-.df-signal-bar:nth-child(5) { height: 28px; }
-.df-signal-bar:nth-child(6) { height: 36px; }
-.df-signal-bar.is-on {
-  background: #8fbfc9;
+  height: 100%;
+  width: 0%;
+  border-radius: 4px;
+  background: linear-gradient(90deg, #c94f4f 0%, #c9b84f 45%, #6fc98a 100%);
+  transition: width 0.35s ease-out;
 }
 .df-dir {
   margin: 8px 0 0;
@@ -834,7 +831,7 @@ textarea { min-height: 72px; resize: vertical; }
   border-radius: 6px;
   padding: 8px 10px;
 }
-.native-device.is-preferred {
+.native-device.is-coros {
   border-color: var(--ok);
   box-shadow: inset 3px 0 0 var(--ok);
 }
@@ -901,4 +898,176 @@ textarea { min-height: 72px; resize: vertical; }
 }
 .df-sweep-badge:not([hidden]) {
   letter-spacing: 0.02em;
+}
+
+/* ===== 0.2.4 additions ===== */
+
+.df-compass-ring.is-missing {
+  opacity: 0.5;
+}
+
+/* Per-slice reading counts drawn on the wheel while spinning. */
+.df-slice-counts.is-hidden {
+  display: none;
+}
+.df-slice-count {
+  font-family: Lexend, sans-serif;
+  font-size: 5.2px;
+  font-weight: 500;
+  fill: #aaa59a;
+  stroke: #151a21;
+  stroke-width: 1.6px;
+  paint-order: stroke;
+  pointer-events: none;
+}
+.df-slice-count.is-current {
+  fill: #e6e1d4;
+  font-size: 6.6px;
+  font-weight: 700;
+}
+.df-slice-count.is-done {
+  fill: #8fc9a0;
+  font-size: 6.4px;
+}
+
+/* Big turn arrow under the wheel. */
+.df-turn-guide {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #181d24;
+}
+.df-turn-guide.is-hidden,
+.df-turn-guide[hidden] {
+  display: none;
+}
+.df-turn-arrow {
+  width: 72px;
+  height: 72px;
+  flex: 0 0 auto;
+  fill: #8fbfc9;
+  transition: transform 0.25s ease, fill 0.25s ease, opacity 0.25s ease;
+}
+.df-turn-arrow[data-dir="left"] { transform: scaleX(-1); }
+.df-turn-arrow[data-dir="up"] { transform: rotate(-90deg); fill: #8fc9a0; }
+.df-turn-arrow[data-dir="none"] { opacity: 0.18; fill: #9a9488; }
+.df-turn-text {
+  min-width: 0;
+}
+.df-turn-title {
+  margin: 0;
+  font-size: 24px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--text);
+}
+.df-turn-guide[data-kind="hold"] .df-turn-title { color: var(--muted); }
+.df-turn-sub {
+  margin: 2px 0 0;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+/* Right button sits in the middle of the 12 / 3 / 6 / 9 ring. */
+.df-hour-grid .df-feedback-right {
+  width: 100%;
+  min-width: 0;
+  min-height: 52px;
+  padding: 8px 6px;
+  font-size: 16px;
+  border-radius: 10px;
+}
+
+/* Stop, Upload and Photo live in a bar at the bottom of the page. */
+.bottom-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 20;
+  display: flex;
+  gap: 8px;
+  padding: 8px 12px calc(8px + env(safe-area-inset-bottom, 0px));
+  background: #151a21;
+  border-top: 1px solid var(--border);
+}
+.bottom-bar > button {
+  flex: 1 1 0;
+  min-width: 0;
+  min-height: 52px;
+  font-size: 16px;
+  font-weight: 600;
+}
+.bottom-bar > button[hidden] {
+  display: none;
+}
+.wrap {
+  padding-bottom: 96px;
+}
+
+/* The clock viewBox starts at -14, but transform-box: view-box measures from 0,0.
+   Pin the rotation pivot to the watch center (60,60 in user units). */
+.df-compass-ring,
+.df-needle {
+  transform-box: view-box;
+  transform-origin: 60px 60px;
+}
+
+
+/* After a spin is accepted: Success, then Calibrate again, plus this session's list. */
+.df-spin-success {
+  margin: 10px 0 0;
+  padding: 12px 14px;
+  border: 1px solid #3d5344;
+  border-radius: 12px;
+  background: #18211c;
+  text-align: center;
+}
+.df-spin-success.is-hidden,
+.df-spin-success[hidden] {
+  display: none;
+}
+.df-spin-success-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: #8fc9a0;
+}
+.df-spin-success-sub {
+  margin: 4px 0 0;
+  font-size: 14px;
+  color: var(--text);
+}
+.df-cal-list-wrap {
+  margin: 10px 0 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: #181d24;
+}
+.df-cal-list-wrap[hidden] {
+  display: none;
+}
+.df-cal-list-heading {
+  margin: 0 0 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.df-cal-list {
+  margin: 0;
+  padding: 0 0 0 1.3em;
+  color: var(--text);
+  font-size: 14px;
+}
+.df-cal-list li {
+  margin: 0 0 4px;
+  padding: 0;
+  line-height: 1.35;
 }

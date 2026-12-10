@@ -21,6 +21,8 @@
   var SPEED_TAU_S = 0.4;
   var COVER_ARC_R = 52.5;
   var FACE_HINT = "Press Start spin when you are facing the watch.";
+  var sessionCalibrations = [];
+  var lastAcceptWasSuccess = false;
   var FILL_TIMEOUT_MS = 120000;
   var SLICE_DWELL_MS = 1000;
   var DEFAULT_ADS_PER_SLICE = 5;
@@ -461,7 +463,7 @@
     var p = window.BleDfPredictor;
     var tid = p && typeof p.getTargetId === "function" ? p.getTargetId() : null;
     if (tid) return addr === tid;
-    if (window.BleDfPreferredName && name && String(name).indexOf(window.BleDfPreferredName) !== -1) return true;
+    if (name && String(name).indexOf("COROS VERTIX") !== -1) return true;
     return false;
   }
 
@@ -520,7 +522,13 @@
     return null;
   }
 
+  // The gold result needle exists only while the user is fine-tuning it.
+  // Once the spin is accepted (calibration locked in) it is hidden.
   function showFrozenSweepNeedle() {
+    if (state.mode !== "adjust") {
+      setSweepNeedle(null, false);
+      return;
+    }
     var peak = currentPeak();
     var rel = clockFrameDeg(peak);
     if (rel == null) {
@@ -667,6 +675,136 @@
     if (text) el.textContent = text;
   }
 
+  function formatSessionTime(ms) {
+    var d = new Date(ms);
+    try {
+      return d.toLocaleTimeString("en-US", {
+        timeZone: "America/Chicago",
+        hour: "numeric",
+        minute: "2-digit",
+        second: "2-digit"
+      }) + " CT";
+    } catch (_) {
+      return d.toLocaleTimeString();
+    }
+  }
+
+  function slicesGreenCount(result) {
+    var greens = (result && result.slice_green) || state.sliceGreen || [];
+    var n = 0;
+    for (var i = 0; i < greens.length; i++) if (greens[i]) n++;
+    var total = greens.length || N_BINS;
+    return { green: n, total: total };
+  }
+
+  function recordCompletedCalibration(result) {
+    if (!result) return null;
+    var slices = slicesGreenCount(result);
+    var peak = result.peak_bearing_deg;
+    var rel = clockFrameDeg(peak);
+    var entry = {
+      number: sessionCalibrations.length + 1,
+      timeMs: result.end_ts || state.endTs || Date.now(),
+      timeLabel: formatSessionTime(result.end_ts || state.endTs || Date.now()),
+      slicesGreen: slices.green,
+      slicesTotal: slices.total,
+      bearingDeg: (function () {
+        if (peak == null || !isFinite(peak)) return null;
+        var b = Math.round(wrapDeg(peak) * 10) / 10;
+        return b === 360 ? 0 : b;
+      })(),
+      clockLabel: rel != null ? angleToClockLabel(rel) : "unknown",
+      sweepId: state.sweepId || result.sweep_id || null
+    };
+    sessionCalibrations.push(entry);
+    renderCalibrationList();
+    return entry;
+  }
+
+  function renderCalibrationList() {
+    var wrap = $("dfCalListWrap");
+    var list = $("dfCalList");
+    var heading = $("dfCalListHeading");
+    if (!wrap || !list) return;
+    list.innerHTML = "";
+    if (!sessionCalibrations.length) {
+      setHidden(wrap, true);
+      return;
+    }
+    setHidden(wrap, false);
+    if (heading) {
+      heading.textContent = sessionCalibrations.length === 1
+        ? "1 calibration this session"
+        : sessionCalibrations.length + " calibrations this session";
+    }
+    sessionCalibrations.forEach(function (entry) {
+      var li = document.createElement("li");
+      var bearing = entry.bearingDeg == null ? "no bearing" : (entry.bearingDeg + "\u00b0");
+      li.textContent =
+        entry.number + ". " +
+        entry.timeLabel + "  \u00b7  " +
+        entry.slicesGreen + "/" + entry.slicesTotal + " green  \u00b7  " +
+        bearing + " (" + entry.clockLabel + ")";
+      list.appendChild(li);
+    });
+  }
+
+  function setSuccessVisible(show, sub) {
+    var box = $("dfSpinSuccess");
+    var subEl = $("dfSpinSuccessSub");
+    if (subEl && sub != null) subEl.textContent = sub;
+    setHidden(box, !show);
+  }
+
+  function resetWheelAfterSuccess(entry) {
+    lastAcceptWasSuccess = true;
+    if (state.timer) { clearTimeout(state.timer); state.timer = null; }
+    if (state.tick) { clearInterval(state.tick); state.tick = null; }
+    state.mode = "idle";
+    state.result = null;
+    state.readings = [];
+    state.headingSamples = [];
+    state.startHeading = null;
+    state.endHeading = null;
+    state.turnProgress = 0;
+    state.pairWaiting = false;
+    state.fillInUsed = false;
+    state.fillMissed = [];
+    state.originalPeak = null;
+    state.adjustedPeak = null;
+    state.sliceAds = [];
+    state.sliceDwellMs = [];
+    state.sliceGreen = [];
+    state.sliceFacing = null;
+    setSweepNeedle(null, false);
+    setPaceVisible(false);
+    setSpeedVisible(false);
+    resetTurnSpeed();
+    updateCoverUI(0, [], false);
+    renderSliceCounts(false);
+    renderTurnGuide(false);
+    var clock = $("dfClock") || document.querySelector(".df-clock");
+    if (clock) clock.classList.remove("is-adjusting");
+    setResultText("", false);
+    setPairText("", false);
+    setWarn("", false);
+    setTruth(false);
+    var sub = "Calibration " + entry.number + " saved.";
+    if (entry.clockLabel && entry.clockLabel !== "unknown") sub += " Watch at " + entry.clockLabel + ".";
+    sub += " Press Calibrate again when ready.";
+    setSuccessVisible(true, sub);
+    setStatus("Success", true);
+    setButtons();
+  }
+
+  function clearSessionCalibrations() {
+    sessionCalibrations = [];
+    lastAcceptWasSuccess = false;
+    setSuccessVisible(false, "");
+    renderCalibrationList();
+    setButtons();
+  }
+
   function setButtons() {
     var start = $("dfSweepStart");
     var stop = $("dfSweepStop");
@@ -675,7 +813,7 @@
     var mode = state.mode;
     var running = mode === "running" || mode === "fill_in";
     var canStop = running || mode === "await_pair";
-    var canRedo = running || mode === "await_pair" || mode === "result" || mode === "fill_in" || mode === "adjust";
+    var canRedo = !lastAcceptWasSuccess && (running || mode === "await_pair" || mode === "result" || mode === "fill_in" || mode === "adjust");
     var adjusting = mode === "adjust";
     var canAccept = mode === "fill_in" || adjusting;
     var nudgeL = $("dfSweepNudgeLeft");
@@ -683,7 +821,13 @@
     if (start) {
       start.hidden = running || adjusting;
       start.disabled = running || adjusting;
-      start.textContent = "Start spin";
+      if (lastAcceptWasSuccess || sessionCalibrations.length) {
+        start.textContent = sessionCalibrations.length === 1
+          ? "Calibrate a second time"
+          : "Calibrate again";
+      } else {
+        start.textContent = "Start spin";
+      }
     }
     if (stop) {
       setHidden(stop, !canStop);
@@ -707,6 +851,9 @@
     }
     var clock = $("dfClock") || document.querySelector(".df-clock");
     if (clock) clock.classList.toggle("is-adjusting", !!adjusting);
+    var sweepingNow = mode === "running" || mode === "fill_in";
+    renderSliceCounts(sweepingNow);
+    renderTurnGuide(sweepingNow);
   }
 
   function missedClockLabels(missed, startH) {
@@ -767,6 +914,108 @@
     }
   }
 
+  // ---- Turn guide and per-slice counts (0.2.4) --------------------------------
+  // Pure decision for the big arrow. Slices are 12 clock hours relative to the start heading.
+  // Turning right (clockwise) is the normal spin direction; ties go right.
+  function turnGuide(facing, green, ads, need) {
+    var n = green.length;
+    var greenCount = 0;
+    for (var g = 0; g < n; g++) if (green[g]) greenCount++;
+    var f = facing == null ? 0 : facing;
+    var count = ads[f] || 0;
+    if (greenCount === n) {
+      var back = f === 0;
+      return { kind: back ? "done" : "turn", dir: back ? null : (f <= n / 2 ? "left" : "right"),
+        target: 0, steps: back ? 0 : Math.min(f, n - f), count: count, need: need, facing: f };
+    }
+    if (!green[f]) {
+      return { kind: "hold", dir: null, target: f, steps: 0, count: count, need: need, facing: f };
+    }
+    for (var k = 1; k <= n; k++) {
+      var fwd = (f + k) % n;
+      var back2 = (f - k + n) % n;
+      if (!green[fwd]) return { kind: "turn", dir: "right", target: fwd, steps: k, count: count, need: need, facing: f };
+      if (!green[back2]) return { kind: "turn", dir: "left", target: back2, steps: k, count: count, need: need, facing: f };
+    }
+    return { kind: "hold", dir: null, target: f, steps: 0, count: count, need: need, facing: f };
+  }
+
+  function ensureSliceCounts() {
+    var svg = $("dfClock");
+    if (!svg) return null;
+    var g = $("dfSliceCounts");
+    if (g) return g;
+    var ns = "http://www.w3.org/2000/svg";
+    g = document.createElementNS(ns, "g");
+    g.setAttribute("id", "dfSliceCounts");
+    g.setAttribute("class", "df-slice-counts is-hidden");
+    g.setAttribute("aria-hidden", "true");
+    for (var i = 0; i < N_BINS; i++) {
+      var a = (i * BIN_DEG * Math.PI) / 180;
+      var tx = document.createElementNS(ns, "text");
+      tx.setAttribute("class", "df-slice-count");
+      tx.setAttribute("data-slice", String(i));
+      tx.setAttribute("x", (60 + 21 * Math.sin(a)).toFixed(2));
+      tx.setAttribute("y", (60 - 21 * Math.cos(a)).toFixed(2));
+      tx.setAttribute("text-anchor", "middle");
+      tx.setAttribute("dominant-baseline", "middle");
+      g.appendChild(tx);
+    }
+    svg.appendChild(g);
+    return g;
+  }
+
+  function renderSliceCounts(show) {
+    var g = ensureSliceCounts();
+    if (!g) return;
+    g.classList.toggle("is-hidden", !show);
+    if (!show) return;
+    var need = state.adsNeeded || adsNeeded();
+    var facing = state.sliceFacing;
+    var nodes = g.querySelectorAll(".df-slice-count");
+    for (var i = 0; i < nodes.length; i++) {
+      var b = Number(nodes[i].getAttribute("data-slice"));
+      var done = !!(state.sliceGreen && state.sliceGreen[b]);
+      var cnt = Math.min(need, (state.sliceAds && state.sliceAds[b]) || 0);
+      nodes[i].textContent = done ? "\u2713" : cnt + "/" + need;
+      nodes[i].classList.toggle("is-done", done);
+      nodes[i].classList.toggle("is-current", facing === b);
+    }
+  }
+
+  function renderTurnGuide(show) {
+    var box = $("dfTurnGuide");
+    if (!box) return;
+    if (!state.sliceGreen || !state.sliceGreen.length) show = false;
+    setHidden(box, !show);
+    if (!show) return;
+    var need = state.adsNeeded || adsNeeded();
+    var facing = state.sliceFacing;
+    if (facing == null && headingNow() != null && state.startHeading != null) {
+      facing = clockSlice(headingNow(), state.startHeading);
+    }
+    var guide = turnGuide(facing, state.sliceGreen, state.sliceAds, need);
+    var arrow = $("dfTurnArrow");
+    var title = $("dfTurnTitle");
+    var sub = $("dfTurnSub");
+    box.setAttribute("data-kind", guide.kind);
+    box.setAttribute("data-dir", guide.dir || "none");
+    var here = sliceHourLabel(guide.facing);
+    var progress = Math.min(guide.need, guide.count) + "/" + guide.need;
+    if (guide.kind === "hold") {
+      if (title) title.textContent = "HOLD";
+      if (sub) sub.textContent = here + " \u00b7 " + progress + " readings";
+    } else if (guide.kind === "done") {
+      if (title) title.textContent = "FACE 12";
+      if (sub) sub.textContent = "All 12 are green. Hold at 12 to finish.";
+    } else {
+      var label = guide.dir === "right" ? "TURN RIGHT" : "TURN LEFT";
+      if (title) title.textContent = label;
+      if (sub) sub.textContent = "to " + sliceHourLabel(guide.target) + (guide.steps > 1 ? " \u00b7 " + guide.steps + " hours" : "");
+    }
+    if (arrow) arrow.setAttribute("data-dir", guide.kind === "done" ? "up" : (guide.dir || "none"));
+  }
+
   function updateCoverUI(coverage, readings, active) {
     ensureCoverBins();
     var cover = $("dfSweepCover");
@@ -797,6 +1046,9 @@
       ticks[i].classList.toggle("is-filled", isGreen);
       ticks[i].classList.toggle("is-current", active && facing === b);
     }
+    var sweeping = state.mode === "running" || state.mode === "fill_in";
+    renderSliceCounts(sweeping);
+    renderTurnGuide(sweeping);
   }
 
   function setSpeedVisible(/* show */) {
@@ -1034,6 +1286,8 @@
     state.reason = null;
     initSliceState();
     resetTurnSpeed();
+    lastAcceptWasSuccess = false;
+    setSuccessVisible(false, "");
     setButtons();
     setSweepNeedle(null, false);
     setResultText("", false);
@@ -1328,6 +1582,14 @@
     }
 
     setTruth(false);
+    if (opts.fromAdjust) {
+      var entry = recordCompletedCalibration(result);
+      if (entry) {
+        resetWheelAfterSuccess(entry);
+        notifySweepEnded({ done: true, reason: state.reason, purpose: state.purpose, aborted: false, saved: true });
+        return;
+      }
+    }
     setButtons();
     notifySweepEnded({ done: true, reason: state.reason, purpose: state.purpose, aborted: false });
   }
@@ -1379,8 +1641,6 @@
       ? Math.round(wrapSigned(adjusted - original) * 10) / 10
       : 0;
     commitSweep(result, { offerPair: false, endedByStop: false, fromAdjust: true });
-    setStatus("Sweep saved: watch at " + angleToClockLabel(clockFrameDeg(adjusted)) + ".", true);
-    showFrozenSweepNeedle();
   }
 
   function redoSpin() {
@@ -1740,6 +2000,10 @@
     adsNeeded: adsNeeded,
     allSlicesGreen: allSlicesGreen,
     ungreenSlices: ungreenSlices,
+    turnGuide: turnGuide,
+    getSessionCalibrations: function () { return sessionCalibrations.slice(); },
+    clearSessionCalibrations: clearSessionCalibrations,
+    hideResultNeedle: function () { setSweepNeedle(null, false); },
     facingMarkerGeom: facingMarkerGeom,
     polar: polar,
     verifyShow: verifyShow,

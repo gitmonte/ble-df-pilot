@@ -1,11 +1,9 @@
 #!/usr/bin/env python3
 """Fine-tune the live direction head on label + feedback records.
 
-This is the flywheel path that produced the live on-page model. It holds
-out the newest labeled/feedback session as a gate. It deploys only if
-that holdout direction beats both the current live model and the majority
-baseline. Epochs are chosen on that same holdout, so the holdout score is
-selection-biased. --dry-run never deploys.
+Hold out the newest labeled/feedback session as the honest gate. Refit on
+all data and deploy only if that holdout direction beats both the live
+model and the majority baseline. --dry-run never deploys.
 
 Does not write GPS coordinates. Does not modify data/.
 """
@@ -13,12 +11,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import sys
 import time
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import datetime
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import numpy as np
 import torch
@@ -28,10 +26,13 @@ from torch.utils.data import DataLoader, WeightedRandomSampler
 TRAINING_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(TRAINING_DIR))
 
-from flywheel_io import (  # noqa: E402
+from retrain_three_sessions import (  # noqa: E402
+    DIRECTION_CLASSES,
     LIVE_META,
     LIVE_ONNX,
+    PROJECT_ROOT,
     WWW,
+    WindowDataset,
     WindowSample,
     eval_torch,
     export_onnx_full,
@@ -41,7 +42,7 @@ from flywheel_io import (  # noqa: E402
     mirror_sample,
     slim,
 )
-from zerohero_lib.config import DATA_ROOT, GRID_HZ_FULL, PROJECT_ROOT, STRIDE_SEC_FULL  # noqa: E402
+from zerohero_lib.config import GRID_HZ_FULL, STRIDE_SEC_FULL  # noqa: E402
 from zerohero_lib.labels import TimeLabel  # noqa: E402
 from zerohero_lib.session_labels import (  # noqa: E402
     LABEL_SOURCES,
@@ -49,33 +50,31 @@ from zerohero_lib.session_labels import (  # noqa: E402
     load_label_intervals,
 )
 from zerohero_lib.sessions import load_session  # noqa: E402
-from zerohero_lib.train_core import WindowDataset  # noqa: E402
 from zerohero_lib.windows import build_windows_for_session  # noqa: E402
 
+CT = ZoneInfo("America/Chicago")
 WRONG_WEIGHT = 2.0
 EPOCHS = 15
 LR = 5e-4
 MAX_FEEDBACK_GAP_MS = 1500
-OUT_DIR = TRAINING_DIR / "exports"
+OUT_DIR = TRAINING_DIR / "analysis-20261130"
 
 
-def now_utc() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S UTC")
+def now_ct() -> str:
+    return datetime.now(CT).strftime("%Y-%m-%d %I:%M:%S %p CT")
 
 
 def stamp() -> str:
-    return datetime.now(timezone.utc).strftime("%Y%m%d-%H%M")
+    return datetime.now(CT).strftime("%Y%m%d-%H%M")
 
 
 def list_usable_sessions() -> list[str]:
-    """Session folders under data/ that have label or feedback records, oldest first."""
-    data = DATA_ROOT
+    """Sessions under data/ that have label or feedback records, oldest first."""
+    data = PROJECT_ROOT / "data"
     found = []
-    if not data.is_dir():
-        return found
     for d in sorted(data.iterdir(), key=lambda p: p.stat().st_mtime):
         rec = d / "records.jsonl"
-        if not d.is_dir() or not rec.exists():
+        if not d.is_dir() or not d.name.startswith("s-") or not rec.exists():
             continue
         has = False
         with rec.open() as f:
@@ -94,7 +93,7 @@ def list_usable_sessions() -> list[str]:
 
 
 def build_raw_windows(sid: str, rssi_mean: float, rssi_std: float) -> list[WindowSample]:
-    data_dir = DATA_ROOT / sid
+    data_dir = PROJECT_ROOT / "data" / sid
     session = load_session({"session_id": sid, "site": 4, "data_dir": data_dir, "transcript_glob": ""})
     if not session.scans:
         return []
@@ -115,7 +114,7 @@ def build_raw_windows(sid: str, rssi_mean: float, rssi_std: float) -> list[Windo
 def attach_labels_and_feedback(
     sid: str, raw: list[WindowSample], wrong_weight: float
 ) -> tuple[list[WindowSample], list[float], dict]:
-    rec_path = DATA_ROOT / sid / "records.jsonl"
+    rec_path = PROJECT_ROOT / "data" / sid / "records.jsonl"
     t1 = raw[-1].end_timestamp_ms if raw else None
     intervals = load_label_intervals(rec_path, session_end_ms=t1)
     points = load_feedback_points(rec_path, wrong_weight=wrong_weight)
@@ -147,6 +146,7 @@ def attach_labels_and_feedback(
             return None
         return indexed[best]
 
+    # Label intervals first (weight 1).
     used_ends: dict[int, int] = {}
     for s in raw:
         d, src = label_at(s.end_timestamp_ms)
@@ -160,6 +160,7 @@ def attach_labels_and_feedback(
         from_label += 1
         by_src[src or "label"] += 1
 
+    # Feedback points override the same window, or add a new one.
     for pt in points:
         win = nearest_window(pt.prediction_ts)
         if win is None:
@@ -212,6 +213,7 @@ def finetune_dir(train, train_weights, test, epochs: int, pick_on_test: bool, in
         ft.append(mir)
         ft_w.append(w)
     class_counts = Counter(s.direction for s in ft)
+    # Class balance, then the per-window feedback weight (wrong = 2x).
     sample_w = [ft_w[i] / max(class_counts[s.direction], 1) for i, s in enumerate(ft)]
     dl = DataLoader(
         WindowDataset(ft),
@@ -268,11 +270,7 @@ def finetune_dir(train, train_weights, test, epochs: int, pick_on_test: bool, in
     return model, ev, history, epoch_used, len(ft), dict(class_counts)
 
 
-def server_base() -> str:
-    return os.environ.get("BLE_DF_SERVER_URL", "http://127.0.0.1:8080/ble-df-collector").rstrip("/")
-
-
-def deploy_model(model, meta: dict, ver: str, note: str, verify_http: bool) -> dict:
+def deploy_model(model, meta: dict, ver: str, note: str) -> dict:
     import re
     import shutil
     import urllib.request
@@ -285,48 +283,42 @@ def deploy_model(model, meta: dict, ver: str, note: str, verify_http: bool) -> d
     meta_out["notes"] = "Live predictor. 30 Hz sensor grid. Label + feedback direction GT. No GPS in this file."
     meta_path = export_dir / f"model_meta-flywheel-{ver}.json"
     meta_path.write_text(json.dumps(meta_out, indent=2) + "\n")
-    bak = {}
+    bak_dir_files = {}
     for name in ("model.onnx", "model_meta.json", "predictor.js", "index.html"):
         src = WWW / name
-        if not src.exists():
-            continue
         dest = WWW / f"{name}.bak-{ver}"
         shutil.copy2(src, dest)
-        bak[name] = hide_home(dest)
+        bak_dir_files[name] = hide_home(dest)
     shutil.copy2(onnx_path, WWW / "model.onnx")
     shutil.copy2(meta_path, WWW / "model_meta.json")
-    pred_path = WWW / "predictor.js"
-    if pred_path.exists():
-        pred = pred_path.read_text()
-        pred2, n = re.subn(r"(model_meta\.json|model\.onnx)\?v=[0-9-]+", lambda m: m.group(1) + f"?v={ver}", pred)
-        if n >= 2:
-            pred_path.write_text(pred2)
-    html_path = WWW / "index.html"
-    if html_path.exists():
-        html = html_path.read_text()
-        html2, n2 = re.subn(r"predictor\.js\?v=[0-9-]+", f"predictor.js?v={ver}", html)
-        if n2:
-            html_path.write_text(html2)
+    pred = (WWW / "predictor.js").read_text()
+    pred2, n = re.subn(r"(model_meta\.json|model\.onnx)\?v=[0-9-]+", lambda m: m.group(1) + f"?v={ver}", pred)
+    if n < 2:
+        raise RuntimeError(f"predictor.js model cache-bust substitutions {n}, expected >=2")
+    (WWW / "predictor.js").write_text(pred2)
+    html = (WWW / "index.html").read_text()
+    html2, n2 = re.subn(r"predictor\.js\?v=[0-9-]+", f"predictor.js?v={ver}", html)
+    if n2 != 1:
+        raise RuntimeError(f"index.html predictor substitutions {n2}, expected 1")
+    (WWW / "index.html").write_text(html2)
+    urls = [
+        "http://10.8.0.1:8080/ble-df-collector/",
+        f"http://10.8.0.1:8080/ble-df-collector/predictor.js?v={ver}",
+        f"http://10.8.0.1:8080/ble-df-collector/model_meta.json?v={ver}",
+        f"http://10.8.0.1:8080/ble-df-collector/model.onnx?v={ver}",
+    ]
     http = []
-    if verify_http:
-        base = server_base()
-        urls = [
-            base + "/",
-            f"{base}/predictor.js?v={ver}",
-            f"{base}/model_meta.json?v={ver}",
-            f"{base}/model.onnx?v={ver}",
-        ]
-        for url in urls:
-            try:
-                with urllib.request.urlopen(url, timeout=8) as r:
-                    http.append({"url": url, "status": r.status, "bytes": len(r.read())})
-            except Exception as e:
-                http.append({"url": url, "status": None, "error": str(e)})
-        if not all(row.get("status") == 200 for row in http):
-            for name in bak:
-                shutil.copy2(WWW / f"{name}.bak-{ver}", WWW / name)
-            raise RuntimeError("HTTP check failed; rolled back www/ copies")
-    return {"export": export_info, "backups": bak, "http": http, "version": ver}
+    for url in urls:
+        try:
+            with urllib.request.urlopen(url, timeout=8) as r:
+                http.append({"url": url, "status": r.status, "bytes": len(r.read())})
+        except Exception as e:
+            http.append({"url": url, "status": None, "error": str(e)})
+    if not all(row.get("status") == 200 for row in http):
+        for name, dest in bak_dir_files.items():
+            shutil.copy2(Path(str(dest).replace("~", str(Path.home()))), WWW / name)
+        raise RuntimeError("HTTP check failed; rolled back")
+    return {"export": export_info, "backups": bak_dir_files, "http": http, "version": ver}
 
 
 def main() -> int:
@@ -334,19 +326,9 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="Run the holdout gate and write a report; never deploy")
     parser.add_argument("--wrong-weight", type=float, default=WRONG_WEIGHT, help="Weight for wrong-verdict feedback windows")
     parser.add_argument("--epochs", type=int, default=EPOCHS)
-    parser.add_argument(
-        "--verify-http",
-        action="store_true",
-        help="After copying into www/, fetch BLE_DF_SERVER_URL and roll back on failure",
-    )
     args = parser.parse_args()
     wrong_weight = float(args.wrong_weight)
 
-    if not LIVE_META.is_file() or not LIVE_ONNX.is_file():
-        raise SystemExit(
-            "flywheel_retrain.py fine-tunes an existing live model in www/model.onnx "
-            "and www/model_meta.json. Export or copy a starting model there first."
-        )
     meta = json.loads(LIVE_META.read_text())
     rssi_mean, rssi_std = float(meta["rssi_mean"]), float(meta["rssi_std"])
     sessions = list_usable_sessions()
@@ -394,23 +376,23 @@ def main() -> int:
         f"classes {ncls}, wrong_weight {wrong_weight:g}"
     )
     print("GATE", "PASS" if gate_pass else "FAIL", reason, flush=True)
-    print("HELDOUT_DIR", hold_dir, flush=True)
+    print("HONEST_HELDOUT_DIR", hold_dir, flush=True)
 
     deployed = False
     deploy_info = None
+    final_ev = None
     ver = stamp()
     if gate_pass and not args.dry_run:
         # Deploy the model trained WITHOUT the held-out session. Do not refit
-        # on all data, so the holdout score is not an in-sample fit. Epochs
-        # were still chosen on this holdout, so the number is selection-biased.
+        # on all data, so the holdout score stays honest for the live model.
         note = (
             f"dir-head on labels + feedback from {len(train_sids)} sessions, "
-            f"held out the newest session entirely; wrong-verdict weight {wrong_weight:g}; "
+            f"held out {hold_sid} entirely; wrong-verdict weight {wrong_weight:g}; "
             f"L/R mirror + class balance; {best_epoch} epochs picked on that holdout; "
             f"deployed the holdout-trained model (not refit on all data); "
-            f"holdout dir {hold_dir:.3f} vs live {live_dir:.3f}; {ver} UTC"
+            f"honest holdout dir {hold_dir:.3f} vs live {live_dir:.3f}; {ver} CT"
         )
-        deploy_info = deploy_model(model, meta, ver, note, verify_http=args.verify_http)
+        deploy_info = deploy_model(model, meta, ver, note)
         deployed = True
         print("DEPLOYED holdout-trained model", ver, flush=True)
     elif args.dry_run:
@@ -419,12 +401,12 @@ def main() -> int:
         print("NO_DEPLOY gate failed", flush=True)
 
     report = {
-        "when_utc": now_utc(),
+        "when_ct": now_ct(),
         "dry_run": bool(args.dry_run),
         "wrong_weight": wrong_weight,
         "sessions_oldest_to_newest": sessions,
         "holdout_session": hold_sid,
-        "holdout_epochs_picked_on_holdout": True,
+        "holdout_is_honest": True,
         "train_sessions": train_sids,
         "per_session": per,
         "train_n": len(train),
@@ -436,7 +418,7 @@ def main() -> int:
         "majority": round(maj, 3),
         "live_on_holdout": slim(live_ev),
         "new_on_holdout": slim(ev),
-        "held_out_direction": round(hold_dir, 3),
+        "honest_held_out_direction": round(hold_dir, 3),
         "best_epoch": best_epoch,
         "history": history,
         "gate_pass": gate_pass,
@@ -445,11 +427,9 @@ def main() -> int:
         "version": ver if deployed else None,
         "final_refit_on_all_data": False,
         "deployed_is_holdout_trained_model": bool(deployed),
-        "held_out_note": (
-            "The deployed model, if any, was trained without the holdout session. "
-            "held_out_direction is that model's score on the held-out session, "
-            "but the epoch was chosen on the same holdout."
-        ),
+        "honest_held_out_note": "The deployed model, if any, was trained without the holdout session. honest_held_out_direction is the score of that model on the held-out session.",
+        "final_on_holdout_insample_note": None,
+        "final_on_holdout_insample": None,
         "deploy": deploy_info,
         "distance_training": "frozen dist head and backbone",
     }

@@ -3,44 +3,32 @@ plugins {
     id "org.jetbrains.kotlin.android"
 }
 
-def localProps = new Properties()
-def localFile = rootProject.file("local.properties")
-if (localFile.exists()) {
-    localFile.withInputStream { localProps.load(it) }
-}
-def serverUrl = localProps.getProperty("bledf.serverUrl", "")
-if (!serverUrl) {
-    def fromEnv = System.getenv("BLE_DF_SERVER_URL")
-    if (fromEnv) serverUrl = fromEnv
-}
-if (!serverUrl) {
-    serverUrl = "http://127.0.0.1:8080/ble-df-collector/"
-}
-if (!serverUrl.endsWith("/")) {
-    serverUrl = serverUrl + "/"
-}
-
 android {
-    namespace "org.bledf.app"
+    namespace "com.bledf.app"
     compileSdk 36
     buildToolsVersion "36.0.0"
 
     defaultConfig {
-        applicationId "org.bledf.app"
+        applicationId "com.bledf.app"
         minSdk 31
         targetSdk 36
-        versionCode 5
-        versionName "0.2.3"
+        versionCode 15
+        versionName "0.2.12"
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
-        buildConfigField "String", "BLE_DF_SERVER_URL", "\"" + serverUrl + "\""
     }
 
-    buildFeatures {
-        buildConfig true
+    signingConfigs {
+        debug {
+            storeFile file("${rootProject.projectDir}/keystore/debug.keystore")
+            storePassword "android"
+            keyAlias "androiddebugkey"
+            keyPassword "android"
+        }
     }
 
     buildTypes {
         debug {
+            signingConfig signingConfigs.debug
             minifyEnabled false
         }
     }
@@ -63,5 +51,6 @@ dependencies {
     implementation "androidx.appcompat:appcompat:1.7.1"
     implementation "androidx.webkit:webkit:1.14.0"
     implementation "androidx.constraintlayout:constraintlayout:2.2.1"
+    implementation "no.nordicsemi.android:ble:2.11.0"
     testImplementation "junit:junit:4.13.2"
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Short CPU retrain at the 30 Hz sensor/gyro rate. Deploy only if not clearly worse than the live model.
+"""Short CPU retrain at the 30 Hz sensor/gyro rate. Deploy only if not clearly worse than the live 6:14 model.
 
 Does not write GPS coordinates. Does not modify raw data/. Does not edit the progress write-up.
 """
@@ -12,7 +12,6 @@ import sys
 import time
 import urllib.request
 from datetime import datetime
-import os
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
@@ -47,16 +46,16 @@ from zerohero_lib.train_core import (
 )
 from zerohero_lib.windows import build_windows_for_session
 
-CT = ZoneInfo("UTC")
+CT = ZoneInfo("America/Chicago")
 NOW = datetime.now(CT).strftime("%Y%m%d-%H%M")
 WWW = PROJECT_ROOT / "www"
 OLD_ONNX = WWW / "model.onnx"
 OLD_META = WWW / "model_meta.json"
-OUT_DIR = TRAINING_DIR / "exports"
+OUT_DIR = TRAINING_DIR / "analysis-20261130"
 EPOCHS = 15
 DROP_HARD = 0.08
 DROP_SOFT = 0.03
-PUBLIC_BASE = os.environ.get("BLE_DF_SERVER_URL", "http://127.0.0.1:8080/ble-df-collector").rstrip("/")
+PUBLIC_BASE = "http://10.8.0.1:8080/ble-df-collector"
 
 
 def build_samples(sessions, watch_by, rssi_stats, dist_thr, grid_hz, stride_sec, use_yaw_heading):
@@ -365,12 +364,12 @@ def main() -> int:
         rssi_new[0],
         rssi_new[1],
         count_parameters(model),
-        f"train sites from the configured session list; 30 Hz sensor grid, 1 s stride; CPU {EPOCHS} epochs; {NOW} UTC",
+        f"site-1 + evening walks (5:37, 5:41, 6:26, 6:40); 30 Hz sensor grid, 1 s stride; CPU {EPOCHS} epochs; {NOW} CT",
         meta_tmp,
     )
 
     report = {
-        "when_utc": datetime.now(CT).strftime("%Y-%m-%d %H:%M:%S UTC"),
+        "when_ct": datetime.now(CT).strftime("%Y-%m-%d %I:%M:%S %p CT"),
         "epochs": EPOCHS,
         "grid_hz": float(GRID_HZ_FULL),
         "stride_sec": float(STRIDE_SEC_FULL),

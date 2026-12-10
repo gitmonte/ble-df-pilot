@@ -1,12 +1,7 @@
-/.gradle/
-/build/
-/app/build/
+.gradle/
+build/
+app/build/
 *.iml
 .idea/
 .DS_Store
 local.properties
-/keystore/
-/dist-apk/
-*.apk
-*.keystore
-*.jks
