@@ -2,17 +2,13 @@
 
 **Early draft. Experimental. Not validated. Not for operational use.**
 
-This repository is a learning project: a first, still-iterating draft of a Bluetooth Low Energy (BLE) direction-finding collector, a small on-page model, and the training and upload tools around them. Work is ongoing. The code and the results will change.
+This repository is an exploratory learning project: a still-iterating draft of a Bluetooth Low Energy (BLE) direction-finding collector, a small on-page model, and the training and upload tools around them. The code and results will change.
 
-This Bluetooth work is an exploratory pilot toward lightweight, wearable-based direction finding for possible first-responder, emergency, and disaster use. The long-term hope is a tool that is easy to carry, ideally on both Android and iPhone, and that could later be networked in an ad hoc crisis. Whether it can help people on the ground, or staff at a NIMS/ICS (National Incident Management System / Incident Command System) or fire-department command post, is an open question — nothing here has been evaluated with responders. The aspiration is to help preserve life and property and to support recovery work.
-
-This is an early draft. We will keep iterating.
+The long-term aim is lightweight, wearable direction finding for first-responder, emergency, and disaster use. That means a tool that is easy to carry, ideally on both Android and iPhone, that could later be networked in an ad hoc crisis to help preserve life and property and support recovery work. Whether it can help people on the ground, or staff at a NIMS/ICS (National Incident Management System / Incident Command System) or fire-department command post, is an open question. Nothing here has been evaluated with responders.
 
 > Do not use this software to make safety-critical or operational decisions. It has not been validated in controlled trials, has been tested with a narrow set of devices and places, and has known failure modes (including lost recordings).
 
 ## Status
-
-This is an early version of the project, packaged as a draft so the work can be reviewed and extended.
 
 - Collector **page** cache-bust stamps in this package: `app.js` / `predictor.js` at `20261205-0210` (see `www/index.html`).
 - Android app in this package: **0.2.12** (`versionCode` 15), application id `com.bledf.app` (synced Dec 9, 2026).
